@@ -16,7 +16,8 @@ TG_BOT_TOKEN   = os.environ["TG_BOT_TOKEN"]
 TG_CHAT_ID     = os.environ["TG_CHAT_ID"]
 DISCORD_TOKEN  = os.environ.get("DISCORD_TOKEN", "")
 
-SEARCH_WINDOW = "qdr:h"
+# qdr:d (past 24h) gives Google time to index LinkedIn posts; seen_posts.db blocks duplicates
+SEARCH_WINDOW = "qdr:d"
 
 GEMINI_MODELS = [
     "gemini-3.6-flash",
@@ -44,11 +45,16 @@ def mark_seen(conn, url):
 def fetch_xray_posts():
     posts = []
     headers = {"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"}
-    for query in CONFIG.get("xray_queries", []):
+    for idx, query in enumerate(CONFIG.get("xray_queries", []), start=1):
         payload = {"q": query, "tbs": SEARCH_WINDOW, "num": 10}
-        resp = requests.post("https://google.serper.dev/search", headers=headers, json=payload, timeout=15)
-        if resp.status_code == 200:
-            for item in resp.json().get("organic", []):
+        try:
+            resp = requests.post("https://google.serper.dev/search", headers=headers, json=payload, timeout=15)
+            if resp.status_code != 200:
+                print(f"[SERPER ERROR] Query {idx} -> HTTP {resp.status_code}: {resp.text[:200]}")
+                continue
+            organic = resp.json().get("organic", [])
+            print(f"[SERPER OK] Query {idx} -> {len(organic)} raw results")
+            for item in organic:
                 link = item.get("link", "")
                 if "google.com/goto" in link or link.endswith(("/all", "/with_replies")):
                     continue
@@ -66,6 +72,8 @@ def fetch_xray_posts():
                     "text": item.get("snippet", ""),
                     "url": link
                 })
+        except Exception as e:
+            print(f"[SERPER EXCEPTION] Query {idx} -> {e}")
     return posts
 
 def fetch_reddit_posts():
@@ -84,8 +92,10 @@ def fetch_reddit_posts():
                         "text": data.get("selftext", "")[:600],
                         "url": f"https://reddit.com{data['permalink']}"
                     })
-        except Exception:
-            continue
+            else:
+                print(f"[REDDIT SKIP] r/{sub} -> HTTP {resp.status_code}")
+        except Exception as e:
+            print(f"[REDDIT EXCEPTION] r/{sub} -> {e}")
     return posts
 
 def fetch_discord_posts():
